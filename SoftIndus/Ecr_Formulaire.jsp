@@ -1800,7 +1800,7 @@ try
 
                 <%
                 int numColDisp = 0;
-                if (modeCarte) { %><div class="cartesGrid" id="table1"><% if (rows == 0) { %><div class="cartesVide">Aucune ligne</div><% } %><% } %>
+                if (modeCarte) { %><div class="cartesGrid" id="table1"><% if (rows == 0) { %><div class="cartesVide">Aucune ligne</div><% } %><% }
                 else
                 {%>
                     <table id="table1" <% if (div == 0) { %>class="tableStyle1"<% } else { %>class="tableStyle2"<% } %><% if (refObjet.equals("adx_applparam")) { %> data-lastmod="true"<% } %>>
@@ -1929,7 +1929,7 @@ try
                                 <img src="/<%=webApp%>/Commun/Img/supprimer.png" style="filter: saturate(10%);" border="0"/>
                                 <img src="/<%=webApp%>/Commun/Img/copie-16.png" style="filter: saturate(10%);" border="0"/>
                                 </td>
-                            <%}%>
+                            <%}
                         }%>
 
                         <%
