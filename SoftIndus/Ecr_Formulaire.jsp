@@ -1842,7 +1842,7 @@ try
                         <% for (int iSuppl = 0; iSuppl < rsmd.getColumnCount(); iSuppl++)
                         {
                             if (colLink[iSuppl] == j) { numColDisp++; %><th><font style="color:darkmagenta"><i><br/><%=outilsDivers.escapeHtml(rsmd.getColumnName(iSuppl + 1))%></i></font></th><% }
-                        }%>
+                        }
                     }%>
                     </tr>
 
