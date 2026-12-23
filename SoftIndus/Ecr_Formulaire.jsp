@@ -926,9 +926,10 @@ try
 
             for (Colonne c : colonnes)
             {
-                if (!colEdit.contains(c.name)) continue;
+                if (!colEdit.contains(c.name) || c.pk || c.autoIncrement) continue;
                 editOptionsMap.put(c.name, buildEditOptions(c, con));
             }
+            colEdit.retainAll(editOptionsMap.keySet());
 
             // Mise en session pour Trt_UpdateCell.jsp (revalidation serveur des colonnes éditables)
             session.setAttribute("colEdit_" + nomTable, colEdit);
@@ -1040,6 +1041,7 @@ try
 			var viaParamsJs = '<%=outilsDivers.escapeJs(paramVia)%>';
             var modeCarteJs = <%=modeCarte%>;
 			var batchMode = false;
+			var batchSaving = false;
 			var batchChanges = {};
 
             function retour() {document.location="Ecr_Formulaire.jsp?directory=<%=directory%>&nomTable=<%=nomTable%>";	}
@@ -1122,9 +1124,21 @@ try
                ================================================================ */
             function editCell(td)
             {
-				if (td.dataset.editing === '1') return;
-                var old = batchMode ? (td.dataset.null === 'true' ? '' : (td.dataset.raw || '')) : td.innerText.replace(/^\s+/, '').replace(/\s+$/, '');
-				if (!batchMode && (old === '\u00A0' || old === '')) old = '';
+                if (batchSaving || td.dataset.editing === '1') return;
+                var key = batchKey(td);
+                var pending = batchMode ? batchChanges[key] : null;
+                var old;
+                if (batchMode)
+                {
+                    if (pending) old = pending.newValue === null ? '' : pending.newValue;
+                    else old = td.dataset.null === 'true' ? '' : (td.dataset.raw || '');
+                    if (td._batchOriginalHtml === undefined) td._batchOriginalHtml = td.innerHTML;
+                }
+                else
+                {
+                    old = td.innerText.replace(/^\s+/, '').replace(/\s+$/, '');
+                    if (old === '\u00A0' || old === '') old = '';
+                }
                 td.dataset.old = old;
                 td.dataset.editing = '1';
                 var opts = td.dataset.options || '';
@@ -1134,9 +1148,21 @@ try
                     ctl = document.createElement('select');
                     ctl.style.width = '100%';
                     ctl.innerHTML = '<option value=""></option>' + opts;
-                    for (var i = 0; i < ctl.options.length; i++) if (ctl.options[i].value === old) { ctl.selectedIndex = i; break; }
-                    ctl.onchange = function () { saveCell(td, ctl.value); };
-                    ctl.onblur   = function () { cancelEdit(td); };
+                    var found = false;
+                    for (var i = 0; i < ctl.options.length; i++)
+                    {
+                        if (ctl.options[i].value === old) { ctl.selectedIndex = i; found = true; break; }
+                    }
+                    if (!found && old !== '')
+                    {
+                        var currentOption = document.createElement('option');
+                        currentOption.value = old;
+                        currentOption.textContent = old;
+                        ctl.appendChild(currentOption);
+                        ctl.value = old;
+                    }
+                    ctl.onchange = function () { commitEdit(td, ctl.value, ctl.options[ctl.selectedIndex] ? ctl.options[ctl.selectedIndex].text : ctl.value); };
+                    ctl.onblur = function () { window.setTimeout(function () { blurEdit(td); }, 0); };
                     ctl.onkeydown = function (ev) { if (ev.key === 'Escape') cancelEdit(td); };
                 }
                 else
@@ -1147,61 +1173,77 @@ try
                     ctl.value = old;
                     ctl.onkeydown = function (ev)
                     {
-                        if (ev.key === 'Enter') { saveCell(td, ctl.value); return false; }
+                        if (ev.key === 'Enter') { commitEdit(td, ctl.value, ctl.value); return false; }
                         if (ev.key === 'Escape') cancelEdit(td);
                         return true;
                     };
-                    ctl.onblur   = function () { if (batchMode) saveCell(td, ctl.value); else cancelEdit(td); };
+                    ctl.onblur = function () { window.setTimeout(function () { blurEdit(td); }, 0); };
                 }
                 td.textContent = '';
                 td.appendChild(ctl);
-				if (batchMode && td.dataset.nullable === 'true')
-				{
-					var nullBox = document.createElement('input');
-					nullBox.type = 'checkbox';
-					nullBox.title = 'Valeur NULL';
-					nullBox.checked = td.dataset.null === 'true';
-					nullBox.style.marginLeft = '4px';
-					ctl.disabled = nullBox.checked;
+                var nullBox = null;
+                if (batchMode && td.dataset.nullable === 'true')
+                {
+                    nullBox = document.createElement('input');
+                    nullBox.type = 'checkbox';
+                    nullBox.dataset.batchNull = '1';
+                    nullBox.title = 'Valeur NULL';
+                    nullBox.checked = pending ? pending.newValue === null : td.dataset.null === 'true';
+                    nullBox.style.marginLeft = '4px';
+                    ctl.disabled = nullBox.checked;
+                    nullBox.onchange = function ()
+                    {
+                        ctl.disabled = nullBox.checked;
+                        commitEdit(td, nullBox.checked ? null : ctl.value, nullBox.checked ? 'NULL' : ctl.value);
+                    };
+                    td.appendChild(document.createTextNode(' NULL'));
+                    td.appendChild(nullBox);
+                }
+                if (nullBox && nullBox.checked) nullBox.focus();
+                else ctl.focus();
+            }
 
-					nullBox.onchange = function ()
-					{
-						ctl.disabled = nullBox.checked;
-						saveCell(td, nullBox.checked ? null : ctl.value);
-					};
+            function blurEdit(td)
+            {
+                if (td.dataset.editing !== '1' || td.contains(document.activeElement)) return;
+                if (!batchMode) { cancelEdit(td); return; }
+                var nullBox = td.querySelector('input[data-batch-null="1"]');
+                var ctl = td.querySelector('select, input[type="text"]');
+                if (!ctl) { cancelEdit(td); return; }
+                var value = nullBox && nullBox.checked ? null : ctl.value;
+                var display = value === null ? 'NULL' : value;
+                if (value !== null && ctl.tagName === 'SELECT' && ctl.options[ctl.selectedIndex]) display = ctl.options[ctl.selectedIndex].text;
+                commitEdit(td, value, display);
+            }
 
-					td.appendChild(document.createTextNode(' NULL'));
-					td.appendChild(nullBox);
-
-					if (nullBox.checked) nullBox.focus();
-					else ctl.focus();
-				}
-				else
-				{
-					ctl.focus();
-				}
+            function commitEdit(td, newValue, displayValue)
+            {
+                if (td.dataset.editing !== '1') return;
+                td.dataset.editing = '0';
+                saveCell(td, newValue, displayValue);
             }
 
             function cancelEdit(td)
             {
-				if (batchMode) return;
-                if (td.dataset.editing === '1') location.reload();   // simple et sûr : l'état vient de la base
+                if (td.dataset.editing !== '1') return;
+                td.dataset.editing = '0';
+                if (batchMode) renderBatchCell(td);
+                else location.reload();
             }
 
-            function saveCell(td, newVal)
+            function saveCell(td, newVal, displayValue)
             {
-				if (batchMode)
-				{
-					stageBatchCell(td, newVal);
-					return;
-				}
-                td.dataset.editing = '0';
+                if (batchMode)
+                {
+                    stageBatchCell(td, newVal, displayValue);
+                    renderBatchCell(td);
+                    return;
+                }
                 if (newVal === td.dataset.old) { location.reload(); return; }
                 var params = 'nomTable=' + encodeURIComponent(nomTableJs)
                            + '&nomSchema=' + encodeURIComponent(nomSchemaJs)
                            + '&col=' + encodeURIComponent(td.dataset.col)
                            + '&val=' + encodeURIComponent(newVal);
-                // clé primaire : data-pk = "&colPK=valPK&..." reconstruit côté JSP
                 var pk = (td.dataset.pk || '').replace(/^\&/, '').split('&');
                 for (var i = 0; i < pk.length; i++)
                 {
@@ -1223,82 +1265,161 @@ try
                 xhr.send(params);
             }
 
+            function batchKey(td)
+            {
+                var tr = td.closest('tr');
+                return tr ? JSON.stringify([tr.dataset.pkJson, td.dataset.col]) : '';
+            }
 
-			function batchKey(td)
-			{
-				var tr = td.closest('tr');
-				return tr ? JSON.stringify([tr.dataset.pkJson, td.dataset.col]) : '';
-			}
+            function stageBatchCell(td, newValue, displayValue)
+            {
+                var tr = td.closest('tr');
+                if (!tr || !tr.dataset.pkJson) return;
+                var key = batchKey(td);
+                var oldValue = td.dataset.null === 'true' ? null : (td.dataset.raw || '');
+                if (oldValue === newValue) delete batchChanges[key];
+                else
+                {
+                    batchChanges[key] = {
+                        pkJson: tr.dataset.pkJson,
+                        col: td.dataset.col,
+                        oldValue: oldValue,
+                        newValue: newValue,
+                        displayValue: displayValue === undefined || displayValue === null ? (newValue === null ? 'NULL' : newValue) : displayValue
+                    };
+                }
+                if (batchChanges[key]) td.classList.add('cellBatchModified');
+                else td.classList.remove('cellBatchModified');
+                updateBatchBar();
+            }
 
-			function stageBatchCell(td, newValue)
-			{
-				var tr = td.closest('tr');
-				if (!tr || !tr.dataset.pkJson) return;
+            function renderBatchCell(td)
+            {
+                var change = batchChanges[batchKey(td)];
+                td.dataset.editing = '0';
+                if (!change)
+                {
+                    if (td._batchOriginalHtml !== undefined) td.innerHTML = td._batchOriginalHtml;
+                    td.classList.remove('cellBatchModified');
+                    return;
+                }
+                td.classList.add('cellBatchModified');
+                td.textContent = '';
+                var span = document.createElement('span');
+                span.textContent = change.newValue === null ? 'NULL' : change.displayValue;
+                if (change.newValue === null) span.style.fontStyle = 'italic';
+                td.appendChild(span);
+            }
 
-				var key = batchKey(td);
-				var oldValue = td.dataset.null === 'true' ? null : (td.dataset.raw || '');
+            function updateBatchBar()
+            {
+                var count = Object.keys(batchChanges).length;
+                var toggle = document.getElementById('batchToggle');
+                var save = document.getElementById('batchSave');
+                var cancel = document.getElementById('batchCancel');
+                var status = document.getElementById('batchStatus');
+                if (toggle) { toggle.textContent = batchMode ? 'Quitter l’édition groupée' : 'Activer l’édition groupée'; toggle.disabled = batchSaving; }
+                if (save) save.disabled = !batchMode || count === 0 || batchSaving;
+                if (cancel) cancel.disabled = !batchMode || batchSaving;
+                if (status) status.textContent = batchSaving ? 'Enregistrement en cours...' : (batchMode ? count + ' modification(s) en attente' : '');
+            }
 
-				if (oldValue === newValue) delete batchChanges[key];
-				else
-				{
-					batchChanges[key] = {
-						pkJson: tr.dataset.pkJson,
-						col: td.dataset.col,
-						oldValue: oldValue,
-						newValue: newValue
-					};
-				}
+            function toggleBatchMode()
+            {
+                if (batchSaving) return;
+                if (!batchMode && document.querySelector('.cellEdit[data-editing="1"]'))
+                {
+                    alert('Terminez la modification en cours avant d’activer l’édition groupée.');
+                    return;
+                }
+                if (batchMode)
+                {
+                    if (Object.keys(batchChanges).length > 0 && !confirm('Abandonner toutes les modifications en attente ?')) return;
+                    batchMode = false;
+                    batchChanges = {};
+                    location.reload();
+                    return;
+                }
+                batchMode = true;
+                updateBatchBar();
+            }
 
-				if (batchChanges[key]) td.classList.add('cellBatchModified');
-				else td.classList.remove('cellBatchModified');
+            function cancelBatch()
+            {
+                if (batchSaving || !batchMode) return;
+                if (Object.keys(batchChanges).length > 0 && !confirm('Abandonner toutes les modifications en attente ?')) return;
+                batchMode = false;
+                batchChanges = {};
+                location.reload();
+            }
 
-				updateBatchBar();
-			}
+            function flushBatchEditors()
+            {
+                var editors = document.querySelectorAll('.cellEdit[data-editing="1"]');
+                for (var i = 0; i < editors.length; i++)
+                {
+                    var td = editors[i];
+                    var ctl = td.querySelector('select, input[type="text"]');
+                    if (!ctl) { cancelEdit(td); continue; }
+                    var nullBox = td.querySelector('input[data-batch-null="1"]');
+                    var value = nullBox && nullBox.checked ? null : ctl.value;
+                    var display = value === null ? 'NULL' : value;
+                    if (value !== null && ctl.tagName === 'SELECT' && ctl.options[ctl.selectedIndex]) display = ctl.options[ctl.selectedIndex].text;
+                    commitEdit(td, value, display);
+                }
+            }
 
-			function updateBatchBar()
-			{
-				var count = Object.keys(batchChanges).length;
-				var toggle = document.getElementById('batchToggle');
-				var cancel = document.getElementById('batchCancel');
-				var status = document.getElementById('batchStatus');
-
-				if (toggle) toggle.textContent = batchMode ? 'Quitter l’édition groupée' : 'Activer l’édition groupée';
-				if (cancel) cancel.disabled = !batchMode;
-				if (status) status.textContent = batchMode ? count + ' modification(s) en attente' : '';
-			}
-
-			function toggleBatchMode()
-			{
-				if (!batchMode && document.querySelector('.cellEdit[data-editing="1"]'))
-				{
-					alert('Terminez la modification en cours avant d’activer l’édition groupée.');
-					return;
-				}
-
-				if (batchMode)
-				{
-					if (Object.keys(batchChanges).length > 0 &&
-						!confirm('Abandonner toutes les modifications en attente ?')) return;
-
-					batchChanges = {};
-					location.reload();
-					return;
-				}
-
-				batchMode = true;
-				updateBatchBar();
-			}
-
-			function cancelBatch()
-			{
-				if (!batchMode) return;
-
-				if (Object.keys(batchChanges).length > 0 &&
-					!confirm('Abandonner toutes les modifications en attente ?')) return;
-
-				batchChanges = {};
-				location.reload();
-			}
+            function saveBatch()
+            {
+                if (batchSaving || !batchMode) return;
+                flushBatchEditors();
+                var keys = Object.keys(batchChanges);
+                if (keys.length === 0) { updateBatchBar(); return; }
+                var rows = [];
+                var groups = {};
+                try
+                {
+                    for (var i = 0; i < keys.length; i++)
+                    {
+                        var change = batchChanges[keys[i]];
+                        var groupKey = '$' + change.pkJson;
+                        if (!groups[groupKey])
+                        {
+                            groups[groupKey] = { pk: JSON.parse(change.pkJson), changes: [] };
+                            rows.push(groups[groupKey]);
+                        }
+                        groups[groupKey].changes.push({ col: change.col, old: change.oldValue, new: change.newValue });
+                    }
+                }
+                catch (e)
+                {
+                    alert('Impossible de construire la requête : clé primaire invalide.');
+                    return;
+                }
+                var payload = { nomTable: nomTableJs, nomSchema: nomSchemaJs, rows: rows };
+                batchSaving = true;
+                updateBatchBar();
+                var xhr = getXhr();
+                xhr.onreadystatechange = function ()
+                {
+                    if (xhr.readyState !== 4) return;
+                    batchSaving = false;
+                    var result = null;
+                    try { result = JSON.parse(xhr.responseText); } catch (e) {}
+                    if (xhr.status >= 200 && xhr.status < 300 && result && result.ok === true)
+                    {
+                        batchChanges = {};
+                        location.reload();
+                        return;
+                    }
+                    updateBatchBar();
+                    var message = result && result.error ? result.error : 'Erreur HTTP ' + xhr.status;
+                    alert('Enregistrement refusé : ' + message);
+                };
+                xhr.open('POST', '<%=response.encodeURL("Trt_UpdateCells.jsp")%>');
+                xhr.setRequestHeader('Content-Type', 'application/json; charset=UTF-8');
+                xhr.send(JSON.stringify(payload));
+            }
 
 			window.addEventListener('beforeunload', function (e)
 			{
@@ -1568,6 +1689,7 @@ try
 			{%>
 				<div id="batchBar" style="margin:4px 0;padding:6px;background:#f8fafc;border:1px solid #d5e3f0;">
 					<button type="button" id="batchToggle" class="buttonStyle2" onclick="toggleBatchMode()">Activer l’édition groupée</button>
+					<button type="button" id="batchSave" class="buttonStyle2" onclick="saveBatch()" disabled>Enregistrer</button>
 					<button type="button" id="batchCancel" class="buttonStyle2" onclick="cancelBatch()" disabled>Annuler</button>
 					<span id="batchStatus" style="margin-left:8px;"></span>
 				</div>
